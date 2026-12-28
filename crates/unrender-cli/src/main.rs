@@ -1,5 +1,7 @@
 mod manager;
 mod mcp;
+#[cfg(feature = "server")]
+mod server;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use clap::{Args, Parser, Subcommand};
@@ -32,6 +34,9 @@ enum Cmd {
     Screenshot(Query),
     /// Show local capabilities and browser path.
     Doctor,
+    /// Start the opt-in local HTTP interface on 127.0.0.1.
+    #[cfg(feature = "server")]
+    Serve(server::Options),
     Version,
     /// Start a private MCP server over stdin/stdout.
     Mcp {
@@ -167,6 +172,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Config::default()
     };
     match cli.command {
+        #[cfg(feature = "server")]
+        Cmd::Serve(options) => server::serve(cfg.engine, options).await?,
         Cmd::Config { .. } => println!("{}", toml::to_string_pretty(&cfg)?),
         Cmd::Version => println!("unrender {VERSION}"),
         Cmd::Doctor => println!(

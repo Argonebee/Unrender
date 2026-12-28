@@ -41,6 +41,7 @@ pub struct Builder {
     pub cache_bytes: usize,
     pub learning: bool,
     pub max_sessions: usize,
+    pub allowed_origins: Vec<String>,
     pub max_instances: usize,
     pub idle_timeout_seconds: u64,
     pub max_lifetime_seconds: u64,
@@ -58,6 +59,7 @@ impl Default for Builder {
             cache_bytes: 32 << 20,
             learning: true,
             max_sessions: 32,
+            allowed_origins: Vec::new(),
             max_instances: 1,
             idle_timeout_seconds: 60,
             max_lifetime_seconds: 1800,
@@ -198,6 +200,18 @@ impl Browser {
     }
     pub async fn execute_with_cancel(&self, r: Request, cancel: CancellationToken) -> Result<Page> {
         let url = r.validate()?;
+        if !self.0.config.allowed_origins.is_empty()
+            && (!self
+                .0
+                .config
+                .allowed_origins
+                .contains(&url.origin().ascii_serialization())
+                || r.execution.max_redirects > 0)
+        {
+            return Err(Error::Denied(
+                "explicit origin list requires an allowed origin and max_redirects=0",
+            ));
+        }
         let start = Instant::now();
         let mut p = Page {
             final_url: r.url.clone(),
@@ -234,6 +248,13 @@ impl Browser {
             }
             semantic::compress(&r, &mut p);
             p.metrics.total_ms = ms(start);
+            #[cfg(all(windows, feature = "chromium"))]
+            {
+                use win32job::utils::{get_current_process, get_process_memory_info};
+                p.metrics.peak_memory_bytes = get_process_memory_info(get_current_process())
+                    .ok()
+                    .map(|v| v.peak_working_set_size as u64);
+            }
             if let Some(s) = session.as_mut() {
                 s.save(&mut p);
                 if r.goal == Goal::Snapshot && p.complete() && p.data.is_object() {

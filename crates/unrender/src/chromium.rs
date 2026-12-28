@@ -21,9 +21,40 @@ struct Tab {
     session: String,
     url: String,
 }
+struct PrivateProfile(tempfile::TempDir);
+impl PrivateProfile {
+    fn new() -> Result<Self> {
+        Ok(Self(
+            tempfile::Builder::new().prefix("unrender-").tempdir()?,
+        ))
+    }
+    fn path(&self) -> &std::path::Path {
+        self.0.path()
+    }
+}
+#[cfg(windows)]
+impl Drop for PrivateProfile {
+    fn drop(&mut self) {
+        // Helpers can retain file handles briefly after the job closes. Only
+        // retry this worker's own temporary directory, never scan the temp root.
+        for delay in [10, 20, 40, 80, 160, 320] {
+            if std::fs::remove_dir_all(self.path()).is_ok()
+                || matches!(self.path().try_exists(), Ok(false))
+            {
+                self.0.disable_cleanup(true);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+        // TempDir makes the final attempt when it drops.
+    }
+}
 struct ManagedChild {
     child: Child,
-    _profile: tempfile::TempDir,
+    // Fields drop in declaration order. Release the job before the profile.
+    #[cfg(windows)]
+    job: win32job::Job,
+    profile: PrivateProfile,
 }
 impl Drop for ManagedChild {
     fn drop(&mut self) {
@@ -54,12 +85,14 @@ struct Process {
     active: String,
     loaded: bool,
     document_status: u16,
+    origins: Vec<String>,
     redirects: u32,
     max_redirects: u32,
     started: Instant,
 }
 pub(crate) struct Pool {
     workers: Vec<Worker>,
+    allowed: Vec<String>,
     next: std::sync::atomic::AtomicUsize,
 }
 impl Pool {
@@ -76,6 +109,7 @@ impl Pool {
         Self {
             workers,
             next: Default::default(),
+            allowed: config.allowed_origins.clone(),
         }
     }
     fn choose(&self, name: Option<&str>) -> &Worker {
@@ -97,7 +131,7 @@ impl Pool {
         dispatched: &mut bool,
     ) -> Result<()> {
         self.choose(r.session.as_deref())
-            .run(r, p, pinned, dispatched)
+            .run(r, p, pinned, dispatched, &self.allowed)
             .await
     }
     pub async fn dispose(&self, id: &str) -> Result<()> {
@@ -136,7 +170,7 @@ impl Worker {
             .path
             .as_ref()
             .ok_or_else(|| browser("no Chromium executable"))?;
-        let profile = tempfile::Builder::new().prefix("unrender-").tempdir()?;
+        let profile = PrivateProfile::new()?;
         let mut cmd = Command::new(path);
         cmd.arg(format!("--user-data-dir={}", profile.path().display()))
             .args([
@@ -152,22 +186,37 @@ impl Worker {
             cmd.arg("--headless=new");
         }
         let child = cmd
+            .env_remove("UNRENDER_SERVER_TOKEN")
             .arg("about:blank")
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
+        // Windows closes the job handle even if the owning service is force-terminated.
+        #[cfg(windows)]
+        let job = {
+            let mut limits = win32job::ExtendedLimitInfo::new();
+            limits.limit_kill_on_job_close();
+            let job = win32job::Job::create_with_limit_info(&limits).map_err(browser)?;
+            let handle = child
+                .raw_handle()
+                .ok_or_else(|| browser("missing process handle"))?;
+            job.assign_process(handle as isize).map_err(browser)?;
+            job
+        };
         let mut managed = ManagedChild {
+            #[cfg(windows)]
+            job,
             child,
-            _profile: profile,
+            profile,
         };
         let info = loop {
             if let Some(code) = managed.child.try_wait()? {
                 return Err(browser(format!("Chromium exited at startup ({code})")));
             }
             if let Ok(info) =
-                tokio::fs::read_to_string(managed._profile.path().join("DevToolsActivePort")).await
+                tokio::fs::read_to_string(managed.profile.path().join("DevToolsActivePort")).await
                 && info.lines().count() >= 2
             {
                 break info;
@@ -201,6 +250,7 @@ impl Worker {
             active: String::new(),
             loaded: false,
             document_status: 0,
+            origins: vec![],
             redirects: 0,
             max_redirects: 0,
             started: Instant::now(),
@@ -212,6 +262,7 @@ impl Worker {
         p: &mut Page,
         pinned: bool,
         dispatched: &mut bool,
+        origins: &[String],
     ) -> Result<()> {
         let mut slot = self.slot.lock().await;
         let mut worker = slot.take();
@@ -245,9 +296,16 @@ impl Worker {
         proc.write = r.goal.writes();
         proc.visual = r.goal == Goal::Screenshot;
         proc.document_status = 0;
+        proc.origins = origins.to_vec();
         proc.redirects = 0;
         proc.max_redirects = r.execution.max_redirects;
+        #[cfg(windows)]
+        let cpu_start = proc.job_cpu();
         let result = proc.task(r, p, pinned, dispatched).await;
+        #[cfg(windows)]
+        if let (Some(a), Some(b)) = (cpu_start, proc.job_cpu()) {
+            p.metrics.cpu_ms = Some(b.saturating_sub(a).as_secs_f64() * 1000.);
+        }
         p.metrics.requests += proc.requests;
         p.metrics.network_bytes += proc.bytes;
         if result.is_ok() {
@@ -274,6 +332,11 @@ impl Worker {
     }
 }
 impl Process {
+    #[cfg(windows)]
+    fn job_cpu(&self) -> Option<Duration> {
+        let data = self.managed.job.query_basic_and_io_accounting_info().ok()?;
+        Some(data.total_user_time + data.total_kernel_time)
+    }
     async fn stop(&mut self) {
         let _ = self.send("", "Browser.close", json!({})).await;
         if tokio::time::timeout(Duration::from_secs(3), self.managed.child.wait())
@@ -328,7 +391,12 @@ impl Process {
                     && (self.visual || !matches!(kind, "Media" | "Font" | "Image"))
                     && (self.write
                         || matches!(req["method"].as_str(), Some("GET" | "HEAD" | "OPTIONS")))
-                    && req["url"].as_str().is_some_and(|s| web_url(s).is_ok());
+                    && req["url"].as_str().is_some_and(|s| {
+                        web_url(s).is_ok_and(|url| {
+                            self.origins.is_empty()
+                                || self.origins.contains(&url.origin().ascii_serialization())
+                        })
+                    });
                 let id = &params["requestId"];
                 if allowed {
                     if self.requests >= self.max_requests {

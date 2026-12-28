@@ -251,7 +251,7 @@ impl Transport {
                     {
                         p.metrics.early_stop = header(&h, "content-length")
                             .and_then(|v| v.parse::<u64>().ok())
-                            .is_none_or(|length| length > wire.load(Ordering::Relaxed))
+                            .is_none_or(|length| length > bytes.len() as u64)
                             || !enc.is_empty();
                         break;
                     }

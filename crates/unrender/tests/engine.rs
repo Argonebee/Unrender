@@ -11,6 +11,8 @@ use unrender::*;
 
 async fn fixtures() -> String {
     let app=Router::new()
+ .route("/robots.txt",get(||async{"User-agent: Unrender\nDisallow: /private\n"}))
+ .route("/private",get(||async{"restricted by policy"}))
  .route("/",get(||async{Html("<title>A &amp; B</title><nav>Skip me</nav><main><h1>Fresh</h1><p>Only $15, not $50</p><a href='/x'>Next</a><div hidden>secret</div></main><script>0</script>")}))
  .route("/json",get(||async{axum::Json(json!({"price":19,"name":"Blue"}))}))
  .route("/structured",get(||async{Html(r#"<script type="application/ld+json">{"name":"Desk","price":39.5}</script><div id="root">Loading...</div><script>0</script>"#)}))
@@ -35,6 +37,96 @@ async fn fixtures() -> String {
     tokio::spawn(async move { axum::serve(sock, app).await.unwrap() });
     format!("http://{addr}")
 }
+#[tokio::test]
+async fn restricted_origins_require_direct_requests() {
+    let allowed = fixtures().await;
+    let other = fixtures().await;
+    let browser = Builder {
+        allowed_origins: vec![allowed.clone()],
+        ..Builder::default()
+    }
+    .build()
+    .unwrap();
+    let mut request = Request::new(&allowed, Goal::ExtractTitle);
+    assert!(matches!(
+        browser.execute(request.clone()).await,
+        Err(Error::Denied(_))
+    ));
+    request.execution.max_redirects = 0;
+    let page = browser.execute(request.clone()).await.unwrap();
+    assert_eq!(page.data, "A & B");
+    request.url = format!("{allowed}/redirect");
+    let redirect = browser.execute(request.clone()).await.unwrap();
+    assert_eq!(redirect.status, Status::BudgetExceeded);
+    assert_eq!(redirect.metrics.requests, 1);
+    request.url = other;
+    assert!(matches!(
+        browser.execute(request).await,
+        Err(Error::Denied(_))
+    ));
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn robots_and_queue_budgets() {
+    let root = fixtures().await;
+    let b = engine();
+    let mut r = Request::new(format!("{root}/private"), Goal::ExtractText);
+    r.execution.respect_robots = true;
+    let p = b.execute(r.clone()).await.unwrap();
+    assert_eq!(p.status, Status::AccessDenied);
+    assert_eq!(p.metrics.requests, 1);
+    r.url = root.clone();
+    r.execution.max_requests = 1;
+    assert_eq!(
+        b.execute(r.clone()).await.unwrap().status,
+        Status::BudgetExceeded
+    );
+    r.execution.max_requests = 2;
+    assert!(b.execute(r).await.unwrap().complete());
+    let mut builder = Browser::builder();
+    builder.max_concurrency = 1;
+    builder.max_queue = 0;
+    let pool = builder.build().unwrap();
+    let mut slow = Request::new(format!("{root}/delay"), Goal::ExtractText);
+    slow.execution.timeout_ms = 100;
+    let (first, second) = tokio::join!(pool.execute(slow), async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        pool.open(&root).await
+    });
+    assert_eq!(first.unwrap().status, Status::BudgetExceeded);
+    assert!(second.unwrap().errors[0].contains("queue full"));
+}
+
+#[tokio::test]
+async fn capability_policy_and_learning() {
+    let root = fixtures().await;
+    let b = engine();
+    let mut r = Request::new(root, Goal::ExtractText);
+    r.execution.mode = Mode::LightweightOnly;
+    assert_eq!(
+        b.execute(r.clone()).await.unwrap().status,
+        Status::Unsupported
+    );
+    r.execution.mode = Mode::HttpOnly;
+    r.execution.required = vec![Capability::Layout];
+    assert_eq!(
+        b.execute(r.clone()).await.unwrap().status,
+        Status::Unsupported
+    );
+    r.execution.required.clear();
+    for _ in 0..4 {
+        assert!(b.execute(r.clone()).await.unwrap().complete())
+    }
+    let next = b.execute(r.clone()).await.unwrap();
+    assert_eq!(next.attempts[0].candidates[0].samples, 4);
+    b.clear_history().await;
+    assert_eq!(
+        b.execute(r).await.unwrap().attempts[0].candidates[0].samples,
+        0
+    );
+}
+
 fn engine() -> Browser {
     Browser::builder().build().unwrap()
 }

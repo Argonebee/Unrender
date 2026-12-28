@@ -1,13 +1,15 @@
 [package]
 name = "unrender"
 description = "Adaptive local web execution for agents"
+readme = "../../README.md"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 version.workspace = true
 
 [features]
 default = ["chromium","sqlite"]
-chromium = ["dep:tokio-tungstenite","dep:tempfile","dep:base64"]
+chromium = ["dep:tokio-tungstenite","dep:tempfile","dep:win32job"]
 sqlite = ["dep:rusqlite"]
 
 [dependencies]
@@ -27,8 +29,10 @@ robotstxt = "0.3"
 directories = "6"
 tokio-tungstenite = {version="0.28",optional=true}
 tempfile = {version="3",optional=true}
-base64 = {version="0.22",optional=true}
 rusqlite = {version="0.40",features=["bundled"],optional=true}
+
+[target.'cfg(windows)'.dependencies]
+win32job = {version="2.1",optional=true}
 
 [dev-dependencies]
 axum = "0.8"

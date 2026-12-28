@@ -1,0 +1,9 @@
+services:
+  unrender:
+    build: .
+    stdin_open: true
+    command: ["mcp", "--stdio"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp

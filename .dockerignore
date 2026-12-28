@@ -1,0 +1,11 @@
+.git
+target
+dist
+dashboard
+**/node_modules
+**/bin
+**/*.node
+.venv
+*.log
+.env*
+unrender.toml

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { Browser } = require('../bindings/node');
+const { Browser } = require(process.argv[3] || '../bindings/node');
 async function run() {
   const url = process.argv[2];
   const browser = new Browser();

@@ -83,6 +83,15 @@ fn storage(e: rusqlite::Error) -> Error {
     Error::Storage(e.to_string())
 }
 impl Cache {
+    #[cfg(feature = "sqlite")]
+    fn open_db(path: &std::path::Path) -> Result<rusqlite::Connection> {
+        let c = rusqlite::Connection::open(path).map_err(storage)?;
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS entries (key TEXT PRIMARY KEY, body BLOB, stamp INTEGER)",
+        )
+        .map_err(storage)?;
+        Ok(c)
+    }
     pub fn new(persistent: bool, limit: usize) -> Result<Self> {
         #[cfg(not(feature = "sqlite"))]
         if persistent {
@@ -92,9 +101,7 @@ impl Cache {
         let db = if persistent {
             let path = data_dir()?;
             std::fs::create_dir_all(&path)?;
-            let c = rusqlite::Connection::open(path.join("cache-v1.sqlite")).map_err(storage)?;
-            c.execute_batch("CREATE TABLE IF NOT EXISTS entries (key TEXT PRIMARY KEY, body BLOB, stamp INTEGER)").map_err(storage)?;
-            Some(c)
+            Some(Self::open_db(&path.join("cache-v1.sqlite"))?)
         } else {
             None
         };
@@ -187,5 +194,38 @@ impl Cache {
                 .map_err(storage)?
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn disk_roundtrip_and_purge() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.sqlite");
+        let open = || Cache {
+            db: Some(Cache::open_db(&file).unwrap()),
+            entries: Default::default(),
+            limit: 2048,
+        };
+        let mut cache = open();
+        let entry = Entry {
+            body: "body".into(),
+            mime: "text/plain".into(),
+            url: "https://fixture.invalid/".into(),
+            etag: None,
+            modified: None,
+            stored: 1,
+            expires: 2,
+            wire: 4,
+            decoded: 4,
+        };
+        cache.put("v1:key".into(), Some(entry)).unwrap();
+        drop(cache);
+        let mut cache = open();
+        assert_eq!(cache.get("v1:key").unwrap().body, "body");
+        cache.clear().unwrap();
+        assert!(open().get("v1:key").is_none());
     }
 }

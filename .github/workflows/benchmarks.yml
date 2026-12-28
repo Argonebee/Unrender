@@ -1,0 +1,21 @@
+name: Local fixture benchmarks
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r benchmarks/requirements.txt
+      - run: cargo build --release --locked
+      - run: target/release/unrender.exe benchmark --suite local --repetitions 10 --concurrency 1,5,10,25,50,100
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-measurements
+          path: |
+            benchmarks/results.*
+            benchmarks/REPORT.md

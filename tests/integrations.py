@@ -1,4 +1,5 @@
 """Run in an environment containing the built wheel, node addon and release CLI."""
+import argparse
 import asyncio
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import json
@@ -71,8 +72,7 @@ def protocol(url, binary):
     print("MCP initialization, 15 tool schemas, calls, permission and shutdown passed")
 
 
-def run():
-    binary = Path("target/release/unrender" + (".exe" if os.name == "nt" else "")).resolve()
+def run(binary, node_package):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
@@ -85,7 +85,8 @@ def run():
             browser.close_session("named")
         asyncio.run(async_check(url))
         print("Python sync and async passed")
-        subprocess.run(["node", "tests/node.cjs", url], check=True, timeout=30)
+        subprocess.run(["node", Path(__file__).with_name("node.cjs"), url, node_package],
+                       check=True, timeout=30)
         protocol(url, binary)
         for args in [["fetch",url],["fetch",url,"--format","json"],
                      ["extract",url,"--goal","title"],["fetch",url,"--explain"]]:
@@ -97,4 +98,9 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", type=Path, default=Path(
+        "target/release/unrender" + (".exe" if os.name == "nt" else "")))
+    parser.add_argument("--node-package", type=Path, default=Path("bindings/node"))
+    args = parser.parse_args()
+    run(args.binary.resolve(), args.node_package.resolve())

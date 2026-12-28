@@ -1,15 +1,23 @@
 [package]
 name = "unrender-cli"
 description = "Unrender command line and local MCP server"
+readme = "../../README.md"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 version.workspace = true
 
 [[bin]]
 name = "unrender"
 path = "src/main.rs"
 
+[features]
+server = ["dep:axum","dep:tower-http","dep:url"]
+
 [dependencies]
+axum = {version="0.8",optional=true}
+tower-http = {version="0.6",features=["fs"],optional=true}
+url = {version="2",optional=true}
 unrender.workspace = true
 tokio.workspace = true
 serde.workspace = true
