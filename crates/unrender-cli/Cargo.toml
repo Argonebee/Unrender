@@ -1,0 +1,23 @@
+[package]
+name = "unrender-cli"
+description = "Unrender command line and local MCP server"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "unrender"
+path = "src/main.rs"
+
+[dependencies]
+unrender.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+anyhow.workspace = true
+clap = {version="4",features=["derive","env"]}
+toml = "1"
+rmcp = {version="3",features=["server","transport-io","macros"]}
+schemars = "1"
+base64 = "0.22"

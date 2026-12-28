@@ -1,0 +1,11 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const {execFileSync} = require('node:child_process');
+const root = path.resolve(__dirname, '../..');
+const target = path.resolve(root, process.env.CARGO_TARGET_DIR || 'target', 'release');
+const lib = {win32:'unrender_node.dll',darwin:'libunrender_node.dylib',linux:'libunrender_node.so'}[process.platform];
+const binary = process.platform === 'win32' ? 'unrender.exe' : 'unrender';
+execFileSync('cargo', ['build', '--locked', '--release','-p','unrender-node','-p','unrender-cli'], {cwd:root,stdio:'inherit'});
+fs.copyFileSync(path.join(target,lib),path.join(__dirname,'unrender.node'));
+fs.mkdirSync(path.join(__dirname,'bin'),{recursive:true});
+fs.copyFileSync(path.join(target,binary),path.join(__dirname,'bin',binary));

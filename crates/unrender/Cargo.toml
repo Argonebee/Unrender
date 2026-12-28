@@ -1,0 +1,37 @@
+[package]
+name = "unrender"
+description = "Adaptive local web execution for agents"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[features]
+default = ["chromium","sqlite"]
+chromium = ["dep:tokio-tungstenite","dep:tempfile","dep:base64"]
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+url = {version="2",features=["serde"]}
+scraper = "0.29"
+encoding_rs = "0.8"
+async-compression = { version="0.4",features=["tokio","gzip","brotli"] }
+tokio-util = {version="0.7",features=["io","rt"]}
+futures-util = "0.3"
+httpdate = "1"
+robotstxt = "0.3"
+directories = "6"
+tokio-tungstenite = {version="0.28",optional=true}
+tempfile = {version="3",optional=true}
+base64 = {version="0.22",optional=true}
+rusqlite = {version="0.40",features=["bundled"],optional=true}
+
+[dev-dependencies]
+axum = "0.8"
+flate2 = "1"
+proptest = "1"
+tempfile = "3"

@@ -1,0 +1,12 @@
+{
+  "name": "unrender-engine",
+  "version": "0.1.0",
+  "description": "Local adaptive web execution with Rust and Node-API",
+  "license": "Apache-2.0",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": ["index.js","index.d.ts","unrender.node","cli.js","bin/"],
+  "bin": {"unrender": "cli.js"},
+  "scripts": {"build":"node build.js","check":"tsc --strict --noEmit --lib esnext,dom --module nodenext ../../examples/typescript/read.ts"},
+  "devDependencies":{"typescript":"7.1.2"}
+}
