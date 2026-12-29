@@ -88,11 +88,12 @@ impl Builder {
                 "max_instances must be 1..8 and max_queue at most 65536".into(),
             ));
         }
-        let path = self
-            .executable
-            .clone()
-            .or_else(browser_path)
-            .filter(|p| p.is_file());
+        #[cfg(feature = "chromium")]
+        let discovery = if self.browser_fallback {
+            discover_chromium(self.executable.as_deref())
+        } else {
+            ChromiumDiscovery::default()
+        };
         Ok(Browser(Arc::new(Engine {
             transport: net::Transport::new(self.per_origin)?,
             limit: Semaphore::new(self.max_concurrency),
@@ -100,9 +101,8 @@ impl Builder {
             cache: Mutex::new(Cache::new(self.persistent_cache, self.cache_bytes)?),
             planner: Mutex::default(),
             sessions: Mutex::default(),
-            installed: cfg!(feature = "chromium") && self.browser_fallback && path.is_some(),
             #[cfg(feature = "chromium")]
-            pool: chromium::Pool::new(path, &self),
+            pool: chromium::Pool::new(discovery, &self),
             config: self,
         })))
     }
@@ -116,7 +116,6 @@ struct Engine {
     sessions: Mutex<HashMap<String, Handle>>,
     limit: Semaphore,
     admission: Semaphore,
-    installed: bool,
     #[cfg(feature = "chromium")]
     pool: chromium::Pool,
 }
@@ -125,6 +124,15 @@ pub struct Browser(Arc<Engine>);
 impl Browser {
     pub fn builder() -> Builder {
         Builder::default()
+    }
+    /// Whether this engine has a local Chromium candidate and permits its use.
+    pub fn browser_available(&self) -> bool {
+        #[cfg(feature = "chromium")]
+        {
+            !self.0.pool.discovery.candidates.is_empty()
+        }
+        #[cfg(not(feature = "chromium"))]
+        false
     }
     pub async fn pool_metrics(&self) -> serde_json::Value {
         #[cfg(feature = "chromium")]
@@ -311,7 +319,7 @@ impl Browser {
         let fresh = old.as_ref().is_some_and(|v| {
             v.expires > now && now >= v.stored && now - v.stored < r.execution.max_age_seconds
         });
-        let mut choices = planner::eligible(r, pinned, self.0.installed, fresh)?;
+        let mut choices = planner::eligible(r, pinned, self.browser_available(), fresh)?;
         let mut reason = "lowest estimated cost among eligible strategies".to_string();
         loop {
             let candidates = self.0.planner.lock().await.options(r, &origin, &choices);
@@ -334,7 +342,7 @@ impl Browser {
                 }
                 #[cfg(feature = "chromium")]
                 {
-                    self.0.pool.run(r, p, pinned, dispatched).await?;
+                    self.0.pool.run(r, p, pinned, dispatched, start).await?;
                 }
                 #[cfg(not(feature = "chromium"))]
                 {
@@ -424,12 +432,17 @@ impl Browser {
                 return Ok(());
             }
             if strategy == Strategy::Chromium
-                || !choices.contains(&Strategy::Chromium)
                 || !matches!(
                     p.kind,
                     Kind::ClientRenderedShell | Kind::HybridApplication | Kind::ServerRenderedHtml
                 )
             {
+                return Ok(());
+            }
+            if !choices.contains(&Strategy::Chromium) {
+                if let Some(reason) = planner::browser_unavailable(r, self.browser_available()) {
+                    p.warnings.push(reason.into());
+                }
                 return Ok(());
             }
             if p.metrics.requests >= r.execution.max_requests {

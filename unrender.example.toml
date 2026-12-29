@@ -13,6 +13,10 @@ compression = "balanced"
 max_tokens = 4000
 
 [engine]
+browser_fallback = true
+# Optional. Use the full path to the executable, for example
+# executable = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+# executable = '/usr/bin/chromium'
 max_concurrency = 16
 per_origin = 4
 persistent_cache = false

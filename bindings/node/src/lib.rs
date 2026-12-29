@@ -12,9 +12,10 @@ fn failure(e: impl ToString) -> napi::Error {
 #[napi]
 impl Native {
     #[napi(constructor)]
-    pub fn new(headless: bool, fallback: bool) -> napi::Result<Self> {
+    pub fn new(headless: bool, fallback: bool, executable: Option<String>) -> napi::Result<Self> {
         let mut builder = Browser::builder().browser_fallback(fallback);
         builder.headless = headless;
+        builder.executable = executable.map(Into::into);
         Ok(Self {
             browser: builder.build().map_err(failure)?,
             calls: Mutex::default(),

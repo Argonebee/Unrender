@@ -8,6 +8,7 @@ dist/
 *.pdb
 *.dylib
 *.so
+/unrender-*-*.zip
 
 # Node addon, npm dependencies and dashboard tooling
 node_modules/
@@ -31,10 +32,17 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.coverage.*
 htmlcov/
 
 # Private settings, local HTTP cache and credentials
 unrender.toml
+unrender.local.toml
+unrender.*.local.toml
+.unrender/
+.cache/
+chromium.path
+managed-chromium/
 .env
 .env.*
 !.env.example
@@ -45,10 +53,22 @@ unrender.toml
 *.sqlite3-*
 *.pem
 *.key
+*.pfx
+*.p12
 
 # Runtime logs, local screenshots and browser test output
 *.log
 /*.png
+/screenshots/
+/traces/
+/.playwright/
+/.playwright-mcp/
+/browser-profile/
+/user-data-dir/
+DevToolsActivePort
+storageState.json
+storage-state.json
+*.trace.json
 *.har
 playwright-report/
 test-results/

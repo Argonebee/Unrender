@@ -20,9 +20,9 @@ class Page {
 class Browser {
   #native;
   #serial = 0;
-  constructor({mode='adaptive',fallback='chromium',headless=true}={}) {
+  constructor({mode='adaptive',fallback='chromium',headless=true,executable}={}) {
     this.mode = mode;
-    this.#native = new Native(headless, fallback === 'chromium');
+    this.#native = new Native(headless, fallback === 'chromium', executable);
   }
   async open(url, {signal, execution, goal='extract_main_content', ...options}={}) {
     if (signal?.aborted) throw signal.reason;

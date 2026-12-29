@@ -3,81 +3,162 @@
 [![CI](https://github.com/Argonebee/Unrender/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Argonebee/Unrender/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-**A local web engine for AI agents.** Give Unrender a URL and a goal, such
-as extracting a title, finding links or capturing a screenshot. It chooses
-between a cached response, HTTP parsing and a private Chromium context.
-The same Rust engine powers the CLI, MCP server, Python and Node.js SDKs.
+**Read a web page from the command line or an AI agent.** Unrender can
+extract a title, turn an article into Markdown, find controls, or save a PNG.
+It can answer from HTTP or cache and open a fresh, isolated Chromium profile
+when the page needs JavaScript. The same Rust engine powers the CLI, MCP,
+Python and Node.js.
 
-[Quick start](#quick-start) · [Integrations](#integrations) · [Inspector](#optional-http-server-and-inspector) · [Benchmarks](#benchmarks) · [Contributing](#contributing)
-
-![Unrender inspector showing the local Field journal page and its HTTP and semantic extraction steps](docs/images/inspector.png)
-
-## How it works
-
-1. **Choose a strategy.** The planner considers the goal, available backends,
-   permissions, budgets and prior results for the origin.
-2. **Stop when the goal is satisfied.** A title can be available in the first
-   response chunks. Other goals can use the same HTML document, embedded JSON
-   or a live DOM. A screenshot requires Chromium.
-3. **Inspect the result.** JSON output includes the data, status, attempts,
-   provenance, missing fields and resource estimates. Named sessions let an
-   agent compare revisions and reject actions against stale pages.
-
-Unrender is under active development. The default build has no telemetry and
-needs no background service or browser download. Fetching a URL contacts the
-site. Rendered pages can run scripts and make additional requests. Treat
-returned content as untrusted data.
+[Quick start](#quick-start) · [Chromium fallback](#chromium-fallback) · [Troubleshooting](#troubleshooting) · [Integrations](#integrations) · [Inspector](#optional-http-server-and-inspector) · [Benchmarks](#benchmarks)
 
 ## Quick start
 
-Use stable Rust and the native build tools for your platform. The default
-build includes the CLI and MCP server. Python 3 serves the local example.
-On Windows, append `.exe` to executable paths if your shell requires it.
+You need Git, stable Rust with Cargo, and a native compiler for your platform.
+On Windows use the MSVC toolchain with the Visual Studio C++ build tools.
+Python 3 is only used to serve the example. A browser is optional for HTTP
+extraction. Building the CLI also gives you the MCP server.
+
+### 1. Build and check your setup
 
 ```sh
 git clone https://github.com/Argonebee/Unrender.git
 cd Unrender
-cargo build --release --locked
+cargo build --locked --release
 ./target/release/unrender doctor
+```
+
+On Windows you can use `./target/release/unrender.exe` in PowerShell.
+To install the command on your Cargo PATH, run
+`cargo install --locked --path crates/unrender-cli` from the repository root.
+
+### 2. Read a local page
+
+In the first terminal, start the example site. Use `python3` if that is the
+name of your Python executable.
+
+```sh
 python -m http.server 8000 --bind 127.0.0.1 --directory examples/site
 ```
 
-Leave that fixture running and use another terminal in the repository root.
+In a second terminal, change to the same repository root and run these commands.
 
 ```sh
 ./target/release/unrender extract http://127.0.0.1:8000/ --goal title --no-browser
 # Field journal
-./target/release/unrender fetch http://127.0.0.1:8000/ --explain
+./target/release/unrender fetch http://127.0.0.1:8000/
 ./target/release/unrender extract http://127.0.0.1:8000/ --selector h1 --format json
 ./target/release/unrender actions http://127.0.0.1:8000/
 ```
 
-Use `--format json` for the complete result and `--explain` for a trace on
-stderr. A completed goal returns exit code 0. An incomplete result returns 2.
-Check stderr for invocation or engine errors.
-Use `--timeout-ms`, `--max-requests`, `--max-bytes` and `--max-tokens` to bound
-work. Token counts are estimates. Memory settings guide planning and response
-limits and do not impose an OS memory cap.
+### 3. Try automatic rendering
 
-### Browser and configuration
+If `doctor` shows a browser under `chromium`, try the
+[dynamic example](examples/site/dynamic.html). Its first response contains
+`Loading…`. JavaScript replaces that placeholder after a short delay.
 
-The examples below use `unrender` for the executable built above. Substitute
-`./target/release/unrender` if it is outside your PATH.
+```sh
+./target/release/unrender fetch http://127.0.0.1:8000/dynamic.html --explain
+# 12 samples recorded
+./target/release/unrender screenshot http://127.0.0.1:8000/ --output journal.png
+```
 
-- `doctor` reports the detected browser and local data directory. To choose an
-  existing executable, set `UNRENDER_CHROMIUM` to its full path. For a PNG, run
-  `unrender screenshot http://127.0.0.1:8000/ --output journal.png`.
-- Use `--no-browser` to keep a request on HTTP. `--respect-robots` also limits the
-  operation to HTTP and checks robots.txt on each hop. Lightweight browsers and
-  standalone JavaScript execution are unavailable.
-- Run `unrender --config unrender.example.toml config show` to inspect the sample
-  settings. Use `unrender config init` to create a local config. The response
-  cache is in memory by default. Enabling `engine.persistent_cache` stores
-  eligible HTTP responses on disk. `unrender cache clear` clears that database.
-  Named sessions and learning history live in the current engine process.
-- Browser sessions use temporary profiles. A named session stays on Chromium
-  after rendering. Close sessions when finished. After a lost browser session,
-  start a fresh session. Never retry a mutation with an uncertain outcome.
+The first command prints the rendered text on stdout. Look for
+`"browser_fallbacks": 1` in the trace on stderr. The screenshot command writes
+`journal.png` in your working directory. Stop the example server with Ctrl+C
+when you finish the examples.
+
+## Chromium fallback
+
+In the commands below, `unrender` means the installed command or
+`./target/release/unrender` from the build above.
+
+| Goal | Command |
+| --- | --- |
+| Show all local browser candidates in order | `unrender browsers list` |
+| Let Unrender decide when to render | `unrender fetch URL --browser auto` |
+| Read without launching a browser | `unrender fetch URL --no-browser` |
+| Check robots.txt on each HTTP hop | `unrender fetch URL --respect-robots` |
+| Render from the start | `unrender fetch URL --browser chromium` |
+| Prefer one executable for this invocation | `unrender fetch URL --executable "/path/to/chromium"` |
+| Save the whole page | `unrender screenshot URL --full-page --output page.png` |
+| Inspect the result, strategy, warnings and timings | `unrender inspect URL --goal title` |
+
+Replace `URL` with an absolute HTTP or HTTPS address. Adaptive mode considers
+the goal, permissions, cache, budgets and earlier results for the origin.
+An incomplete script-driven page can escalate to Chromium. Access denials,
+robots restrictions and exhausted budgets stop the request. Screenshots and
+interactions need a browser from the start.
+
+### Choose a browser
+
+Unrender searches for local executables in this order.
+
+1. The CLI's `--executable`, SDK constructor's `executable`, or the configured
+   `engine.executable`. A per-command path overrides the config file.
+2. The `UNRENDER_CHROMIUM` environment variable.
+3. The registration saved by `unrender install chromium --executable "/path/to/chromium"`.
+4. Standard installation locations for Chrome, Chromium, Edge and Brave,
+   then recognized browser names in absolute PATH entries.
+
+You can set a preference just for your shell. Use the executable file itself,
+including the binary inside an application bundle on macOS.
+
+```powershell
+$env:UNRENDER_CHROMIUM = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+./target/release/unrender doctor
+```
+
+```sh
+# Linux
+export UNRENDER_CHROMIUM=/usr/bin/chromium
+# macOS
+export UNRENDER_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+```
+
+`doctor` checks paths without starting a browser. A stale path is skipped.
+If startup or the initial DevTools connection fails, Unrender can try the next
+candidate within the same request deadline. These paths are preferences.
+Once navigation starts, it never switches executables to retry the page or an
+action. Use `--format json` to read `warnings`, `events` and `attempts`.
+
+Normal queries never install a browser. To explicitly acquire Chrome Headless
+Shell when no browser is detected, run `unrender install chromium` with Node.js
+and npm available. This command can download software. Use
+`unrender browsers remove` to unregister a browser or remove a managed copy.
+System installations are left alone.
+
+### Privacy and configuration
+
+Unrender runs locally with telemetry off. It launches its own browser process
+with a temporary profile, keeps the sandbox enabled and leaves your everyday
+profile, cookies and open tabs alone. Requests contact the target site.
+Rendered pages can run scripts and make other requests. Treat page content as
+untrusted data. Avoid sharing traces or screenshots that contain private data.
+
+- `unrender config init` creates a config and prints its location. Preview
+  the [example](unrender.example.toml) with
+  `unrender --config unrender.example.toml config show`. Set
+  `browser_fallback = false` under `[engine]` to disable browser launches.
+- The default HTTP cache lives in memory. Enable `engine.persistent_cache` to
+  store eligible responses on disk. Run `unrender cache clear` to clear it.
+- Named sessions and learning history live in the engine process. After a
+  session renders, it stays on its browser. Close unused sessions.
+- Limit work with `--timeout-ms`, `--max-requests`, `--max-bytes` and
+  `--max-tokens`. Token and memory estimates are approximate.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| `doctor` reports `"chromium": null` | HTTP still works. Set an executable path above and run `doctor` again. |
+| `partial` or a placeholder | Inspect `missing` and `warnings` in JSON. Try a more specific CSS selector or force Chromium for a read. |
+| `unsupported` | Check browser availability, `browser_fallback`, JavaScript permissions and HTTP-only flags. Lightweight and standalone JS backends are unavailable. |
+| `budget_exceeded` | Check the trace for the limiting resource. For a slow read, try `--timeout-ms 30000`. |
+| Lost browser session or `outcome_uncertain` | Check the outcome independently. Start a fresh session and never replay an uncertain write. |
+
+The CLI returns **0** for a completed goal, **2** for an incomplete result
+and **1** for an engine or configuration error. Invalid CLI syntax can also
+return **2**. Check stderr alongside the result.
 
 ## Integrations
 
@@ -111,20 +192,18 @@ The [library](crates/unrender) can run in your process. Try the
 cargo run --locked --release -p unrender --example read -- http://127.0.0.1:8000/
 ```
 
-### Python and Node.js
+### Python
 
-Build the native SDKs from the repository root with Python 3.10+ in a virtual
-environment and Node.js 24 with npm.
+With Rust and a Python 3.10+ virtual environment active, run this from the
+repository root.
 
 ```sh
 python -m pip install ./bindings/python
-npm ci --prefix bindings/node
-npm run build --prefix bindings/node
-npm run check --prefix bindings/node
-python tests/integrations.py
 ```
 
-Python supports both `Browser` and `AsyncBrowser`.
+Python supports both `Browser` and `AsyncBrowser`. Pass
+`Browser(executable="/path/to/chromium")` to prefer a browser or
+`Browser(fallback=None)` to restrict the engine to HTTP.
 
 ```python
 from unrender import Browser
@@ -134,8 +213,20 @@ with Browser() as browser:
     print(page.result["status"], page.markdown())
 ```
 
-Run the following as an ES module in the repository root. If you installed
-the packaged npm tarball, import from `"unrender-engine"` instead.
+### Node.js
+
+With Rust, Node.js 24 and npm installed, build the native addon and check the
+TypeScript definitions.
+
+```sh
+npm ci --prefix bindings/node
+npm run build --prefix bindings/node
+npm run check --prefix bindings/node
+```
+
+Save the example as `read.mjs` at the repository root and run `node read.mjs`.
+Pass `{ executable: "/path/to/chromium" }` to the constructor to prefer a
+browser or `{ fallback: null }` to disable rendering.
 
 ```js
 import { Browser } from "./bindings/node/index.js";
@@ -150,6 +241,8 @@ try {
 ```
 
 ## Optional HTTP server and inspector
+
+![Unrender inspector showing the Field journal page and its HTTP and semantic extraction steps](docs/images/inspector.png)
 
 Use the inspector to compare content, JSON, available actions, session changes
 and screenshots alongside each execution trace. Build it from the repository root.
@@ -220,7 +313,10 @@ cargo test -p unrender -- --ignored
 cargo build --release
 ```
 
-The ignored tests require an existing Chromium browser. To build local
+The ignored tests require an existing Chromium browser. After building both
+SDKs above, run `python tests/integrations.py` to check the CLI, MCP, Python
+and Node.js. Add `--browser` to exercise automatic rendering in all four.
+To build local
 candidates, use Python with venv and pip, Node.js 24, npm and Rust.
 
 ```sh

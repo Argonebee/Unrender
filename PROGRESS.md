@@ -109,3 +109,75 @@ npm 11.6.2 and the existing Chrome 159.0.8154.113. Package builds were local.
   outside the Git tree. Only source and documentation are intended for GitHub.
   Hosted CI results and package registry publication are separate from these
   local checks.
+
+## Local Chromium fallback and GitHub update, 2026-12-29
+
+The existing public repository is Argonebee/Unrender. Its previous main
+revision 83d8d73 passed [CI on all three systems](https://github.com/Argonebee/Unrender/actions/runs/52342539593).
+The checks below cover this update on Windows x64.
+
+### Behavior
+
+- The engine now collects local Chromium candidates from the per-engine
+  preference, environment, registration, standard installations and absolute
+  PATH directories. The CLI and server use the same discovery logic. Added
+  executable preferences to queries and the Python and Node.js constructors.
+- Startup checks the DevTools connection on a blank page within the request
+  deadline. Another local executable can be tried before navigation. The
+  browser task runs once. Losing a pinned session still requires a reset.
+- An app placeholder surrounded by static navigation no longer satisfies a
+  main-content or placeholder selector request. The new dynamic example
+  exercises delayed replacement. Readiness is heuristic and cannot identify
+  every site's loading states.
+- The README now covers local setup, the dynamic example, browser selection,
+  HTTP-only controls, SDKs and troubleshooting. Expanded Git exclusions for
+  local profiles, registrations, credentials, screenshots and traces.
+
+### Local verification
+
+- Passed `cargo fmt --all --check`, `cargo check --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, the same lint with
+  `--all-features`, `cargo test --workspace` (20 tests and a doc test),
+  `cargo test -p unrender --no-default-features` (17 tests and a doc test)
+  and `cargo build --release`. Tested the README's Cargo install command using
+  a temporary install root.
+- All three explicit browser tests passed separately with Chrome
+  159.0.8154.113, Edge 159.0.4402.78 and Brave 159.1.101.68. They cover an
+  unavailable first executable, a single navigation and click, lost sessions,
+  cancellation, isolation, interactions and screenshots.
+- One initial Edge cancellation left a temporary profile. Extended bounded
+  Windows cleanup retries and tested a 750 ms file lock. The full Edge suite
+  and four additional cancellation runs passed after the change. Automatic
+  review blocked manually removing the first failed run's temporary profile
+  outside the project. It is excluded from source and packages.
+- Checked internal README links and MCP config, ran the six CLI examples and
+  the Rust, Python and Node.js snippets. Each installed browser rendered the
+  delayed example without switching executables.
+- Reran the benchmark in `target/verification-20261229` with three repetitions
+  at concurrency 1, 5 and 10. Adaptive and forced Chromium each matched 29/29
+  outcomes, HTTP-only matched 18/29 and all 195 title checks passed. The
+  tracked report still describes its own longer run.
+- An initial check used the previous wheel when the build command failed to
+  start. The new placeholder assertion caught it. Rebuilt with Python 3.13.12,
+  maturin 1.17.1, Node 24.13.0 and npm 11.6.2 using cached dependencies.
+  Type checking and both npm builds passed. Vite still reports two nonfatal
+  Lucide module directive warnings.
+- Both `python tests/distribution.py` and its `--browser` run verified all
+  eight hashes, installed the packages offline, and passed SDK, npm shim,
+  CLI, MCP and API checks. The browser run also passed the extracted
+  inspector's desktop and mobile tests. Verified CRCs and SHA-256 hashes in
+  the local Windows x64 ZIP in `target/package/`.
+- Updated the project virtual environment with the new wheel via uv and ran
+  `python tests/integrations.py --browser` against all three browsers. All
+  passed, including the dynamic page through Python, Node, MCP and CLI. The
+  final process inventory found zero browsers using Unrender profiles.
+
+### Scope
+
+- GitHub publication covers the source, tests and documentation on main.
+  The Windows bundle stays local. No browser was downloaded and no release
+  assets or registry packages were published.
+- Docker and Podman were unavailable. Other OS/architecture combinations,
+  standalone Chromium, the optional browser downloader and arbitrary live
+  websites were outside the local checks. See the commit's GitHub Actions run
+  for hosted results.

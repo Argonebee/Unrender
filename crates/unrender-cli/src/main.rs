@@ -8,8 +8,8 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 use std::{fs, path::PathBuf, process::ExitCode};
 use unrender::{
-    Browser, Builder, Cache, Execution, Format, Goal, Mode, Output, Request, VERSION, browser_path,
-    data_dir,
+    Browser, Builder, Cache, Execution, Format, Goal, Mode, Output, Request, VERSION, data_dir,
+    discover_chromium,
 };
 
 #[derive(Parser)]
@@ -101,13 +101,18 @@ struct Query {
     value: Option<String>,
     #[arg(long,env="UNRENDER_FORMAT",value_parser=["markdown","json","compact_json","text","html"])]
     format: Option<String>,
+    /// Never launch a browser, even for incomplete pages.
     #[arg(long)]
     no_browser: bool,
     /// Check robots.txt on every hop and restrict this operation to HTTP.
     #[arg(long)]
     respect_robots: bool,
+    /// Force Chromium or let the planner decide (default).
     #[arg(long,value_parser=["auto","chromium","lightweight"])]
     browser: Option<String>,
+    /// Prefer this local Chromium-family executable for this command.
+    #[arg(long)]
+    executable: Option<PathBuf>,
     #[arg(long, env = "UNRENDER_MODE")]
     mode: Option<String>,
     #[arg(long, env = "UNRENDER_MAX_TOKENS")]
@@ -176,12 +181,18 @@ async fn run(cli: Cli) -> Result<bool> {
         Cmd::Serve(options) => server::serve(cfg.engine, options).await?,
         Cmd::Config { .. } => println!("{}", toml::to_string_pretty(&cfg)?),
         Cmd::Version => println!("unrender {VERSION}"),
-        Cmd::Doctor => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &json!({"version":VERSION,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"http":true,"chromium":cfg.engine.executable.or_else(browser_path).filter(|p|p.is_file()),"lightweight":false,"standalone_js":false,"data":data_dir()?,"telemetry":false})
-            )?
-        ),
+        Cmd::Doctor => {
+            let found = discover_chromium(cfg.engine.executable.as_deref());
+            let info = json!({
+                "version": VERSION, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+                "http": true, "chromium": found.candidates.first(),
+                "chromium_candidates": found.candidates, "warnings": found.warnings,
+                "browser_fallback": cfg.engine.browser_fallback,
+                "lightweight": false, "standalone_js": false, "data": data_dir()?,
+                "telemetry": false
+            });
+            println!("{}", serde_json::to_string_pretty(&info)?);
+        }
         Cmd::Mcp { allow_actions, .. } => mcp::serve(cfg.engine.build()?, allow_actions).await?,
         Cmd::Install {
             browser,
@@ -194,21 +205,30 @@ async fn run(cli: Cli) -> Result<bool> {
             if all {
                 eprintln!("Chromium is the only verified browser adapter")
             }
-            manager::install(false, executable)?
+            manager::install(false, executable, cfg.engine.executable.as_deref())?
         }
         Cmd::Browsers { action, browser } => {
             if browser.as_deref().is_some_and(|s| s != "chromium") {
                 bail!("unsupported browser")
             }
             match action.as_str() {
-                "update" => manager::install(true, None)?,
+                "update" => manager::install(true, None, None)?,
                 "remove" => manager::remove()?,
-                _ => println!(
-                    "{}",
-                    browser_path()
-                        .context("no Chromium detected; run unrender install chromium")?
-                        .display()
-                ),
+                _ => {
+                    let found = discover_chromium(cfg.engine.executable.as_deref());
+                    for warning in found.warnings {
+                        eprintln!("{warning}");
+                    }
+                    if found.candidates.is_empty() {
+                        bail!("no Chromium detected. Set UNRENDER_CHROMIUM to a local executable")
+                    }
+                    for path in found.candidates {
+                        println!("{}", path.display());
+                        if action == "path" {
+                            break;
+                        }
+                    }
+                }
             }
         }
         Cmd::Cache { action } => {
@@ -252,7 +272,7 @@ async fn run(cli: Cli) -> Result<bool> {
     }
     Ok(true)
 }
-async fn query(q: Query, cfg: Config, default: Goal, inspect: bool) -> Result<bool> {
+async fn query(q: Query, mut cfg: Config, default: Goal, inspect: bool) -> Result<bool> {
     let goal = if default == Goal::Screenshot {
         default
     } else if let Some(name) = q.goal {
@@ -312,6 +332,9 @@ async fn query(q: Query, cfg: Config, default: Goal, inspect: bool) -> Result<bo
     if q.no_browser {
         r.execution.browser_allowed = false
     }
+    if let Some(path) = q.executable {
+        cfg.engine.executable = Some(path);
+    }
     let format = r.output.format;
     let b = cfg.engine.build()?;
     let result = b.execute(r).await;
@@ -321,9 +344,14 @@ async fn query(q: Query, cfg: Config, default: Goal, inspect: bool) -> Result<bo
         eprintln!(
             "{}",
             serde_json::to_string_pretty(
-                &json!({"steps":p.attempts,"metrics":p.metrics,"events":p.events,"evidence":p.evidence})
+                &json!({"steps":p.attempts,"metrics":p.metrics,"events":p.events,"evidence":p.evidence,"warnings":p.warnings,"errors":p.errors})
             )?
         )
+    }
+    if !q.explain && !q.trace && !matches!(format, Format::Json | Format::CompactJson) {
+        for warning in &p.warnings {
+            eprintln!("unrender: {warning}");
+        }
     }
     if goal == Goal::Screenshot && p.complete() {
         let path = q.output.unwrap_or_else(|| "page.png".into());

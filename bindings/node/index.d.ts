@@ -2,6 +2,7 @@ export interface Options {
   mode?: string;
   fallback?: 'chromium' | null;
   headless?: boolean;
+  executable?: string;
 }
 export interface RequestOptions {
   signal?: AbortSignal;
@@ -18,8 +19,8 @@ export interface RequestOptions {
   full_page?: boolean;
 }
 export type SemanticNode = {id:string; role:string; text:string; target:string|null; attributes:Record<string,string>};
-export type Metrics = {total_ms:number; requests:number; network_bytes:number; token_estimate:number; browser_reused:boolean; cache_hit:boolean};
-export interface Result {status:string; strategy:string; final_url:string; data:unknown; actions:SemanticNode[]; metrics:Metrics; errors:string[]; revision:number;}
+export type Metrics = {total_ms:number; requests:number; network_bytes:number; token_estimate:number; browser_reused:boolean; browser_fallbacks:number; cache_hit:boolean};
+export interface Result {status:string; strategy:string; final_url:string; data:unknown; actions:SemanticNode[]; metrics:Metrics; errors:string[]; warnings:string[]; events:string[]; revision:number;}
 export class Page {
   readonly result:Result;
   markdown():Promise<string>;

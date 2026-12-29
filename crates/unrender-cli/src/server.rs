@@ -188,15 +188,9 @@ pub async fn serve(mut config: Builder, opt: Options) -> Result<()> {
         origins.push(u.origin().ascii_serialization())
     }
     config.allowed_origins = origins.clone();
-    let chromium = opt.browser
-        && config.browser_fallback
-        && config
-            .executable
-            .clone()
-            .or_else(unrender::browser_path)
-            .is_some_and(|p| p.is_file());
-    config.browser_fallback = chromium;
+    config.browser_fallback &= opt.browser;
     let browser = config.build()?;
+    let chromium = browser.browser_available();
     let state = Arc::new(App {
         browser: browser.clone(),
         auth: format!("Bearer {token}"),

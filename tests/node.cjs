@@ -18,5 +18,21 @@ async function run() {
     await assert.rejects(slow, {name:'AbortError'});
     await assert.rejects(browser.open("file:///anything"));
   } finally { await browser.close(); }
+  const http = new Browser({fallback:null});
+  try {
+    const p = await http.open(url + 'dynamic.html');
+    assert.equal(p.result.status, 'partial');
+    assert.equal((await p.metrics()).browser_fallbacks, 0);
+  } finally { await http.close(); }
+  const executable = process.argv[4];
+  if (executable) {
+    const live = new Browser({executable});
+    try {
+      const p = await live.open(url + 'dynamic.html');
+      assert.equal(p.result.strategy, 'chromium');
+      assert.equal(p.result.data, '12 samples recorded');
+      assert.equal((await p.metrics()).browser_fallbacks, 1);
+    } finally { await live.close(); }
+  }
 }
 run().then(()=>console.log('Node API passed')).catch(e=>{console.error(e);process.exitCode=1});

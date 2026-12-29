@@ -35,9 +35,9 @@ impl PrivateProfile {
 #[cfg(windows)]
 impl Drop for PrivateProfile {
     fn drop(&mut self) {
-        // Helpers can retain file handles briefly after the job closes. Only
-        // retry this worker's own temporary directory, never scan the temp root.
-        for delay in [10, 20, 40, 80, 160, 320] {
+        // Allow extra time for Edge to release handles after the job closes.
+        // Retry only this worker's own profile, with at most 2.23s of backoff.
+        for delay in [10, 20, 40, 80, 160, 320, 400, 400, 400, 400] {
             if std::fs::remove_dir_all(self.path()).is_ok()
                 || matches!(self.path().try_exists(), Ok(false))
             {
@@ -93,13 +93,13 @@ struct Process {
 pub(crate) struct Pool {
     workers: Vec<Worker>,
     allowed: Vec<String>,
+    pub(crate) discovery: ChromiumDiscovery,
     next: std::sync::atomic::AtomicUsize,
 }
 impl Pool {
-    pub fn new(path: Option<PathBuf>, config: &Builder) -> Self {
+    pub fn new(discovery: ChromiumDiscovery, config: &Builder) -> Self {
         let workers = (0..config.max_instances)
             .map(|_| Worker {
-                path: path.clone(),
                 headless: config.headless,
                 slot: Mutex::default(),
                 idle: Duration::from_secs(config.idle_timeout_seconds),
@@ -108,6 +108,7 @@ impl Pool {
             .collect();
         Self {
             workers,
+            discovery,
             next: Default::default(),
             allowed: config.allowed_origins.clone(),
         }
@@ -129,9 +130,10 @@ impl Pool {
         p: &mut Page,
         pinned: bool,
         dispatched: &mut bool,
+        start: Instant,
     ) -> Result<()> {
         self.choose(r.session.as_deref())
-            .run(r, p, pinned, dispatched, &self.allowed)
+            .run(r, p, pinned, dispatched, self, start)
             .await
     }
     pub async fn dispose(&self, id: &str) -> Result<()> {
@@ -160,28 +162,65 @@ impl Pool {
 struct Worker {
     idle: Duration,
     lifetime: Duration,
-    path: Option<PathBuf>,
     headless: bool,
     slot: Mutex<Option<Process>>,
 }
 impl Worker {
-    async fn launch(&self) -> Result<Process> {
-        let path = self
-            .path
-            .as_ref()
-            .ok_or_else(|| browser("no Chromium executable"))?;
+    // Fail over only while connecting to about:blank. Never replay a page task.
+    async fn launch(
+        &self,
+        discovery: &ChromiumDiscovery,
+        p: &mut Page,
+        deadline: Instant,
+    ) -> Result<Process> {
+        p.warnings.extend_from_slice(&discovery.warnings);
+        let paths = &discovery.candidates;
+        for (index, path) in paths.iter().enumerate() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::Budget("deadline"));
+            }
+            let last = index + 1 == paths.len();
+            let startup = self.connect(path);
+            let result = if last {
+                // execute_with_cancel enforces the overall request deadline.
+                startup.await
+            } else {
+                let slice = (remaining / 2).min(Duration::from_secs(5));
+                tokio::time::timeout(slice, startup)
+                    .await
+                    .unwrap_or_else(|_| Err(browser("startup timed out")))
+            };
+            match result {
+                Ok(proc) => return Ok(proc),
+                Err(e) if last => {
+                    return Err(browser(format!(
+                        "no working Chromium after {} launch attempt(s): {e}. Check unrender doctor and UNRENDER_CHROMIUM",
+                        paths.len()
+                    )));
+                }
+                Err(e) => {
+                    p.events.push("browser_launch_failed".into());
+                    p.warnings.push(format!("Chromium candidate {} failed to start ({e}). Trying the next local browser.", index + 1));
+                }
+            }
+        }
+        Err(browser("no Chromium executable"))
+    }
+    async fn connect(&self, path: &std::path::Path) -> Result<Process> {
         let profile = PrivateProfile::new()?;
         let mut cmd = Command::new(path);
-        cmd.arg(format!("--user-data-dir={}", profile.path().display()))
-            .args([
-                "--remote-debugging-address=127.0.0.1",
-                "--remote-debugging-port=0",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-extensions",
-                "--disable-sync",
-                "--disable-background-networking",
-            ]);
+        let mut user_data = std::ffi::OsString::from("--user-data-dir=");
+        user_data.push(profile.path());
+        cmd.arg(user_data).args([
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-background-networking",
+        ]);
         if self.headless {
             cmd.arg("--headless=new");
         }
@@ -235,7 +274,7 @@ impl Worker {
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}{endpoint}"))
             .await
             .map_err(browser)?;
-        Ok(Process {
+        let mut proc = Process {
             managed,
             ws,
             id: 0,
@@ -254,7 +293,9 @@ impl Worker {
             redirects: 0,
             max_redirects: 0,
             started: Instant::now(),
-        })
+        };
+        proc.call("", "Browser.getVersion", json!({})).await?;
+        Ok(proc)
     }
     pub async fn run(
         &self,
@@ -262,7 +303,8 @@ impl Worker {
         p: &mut Page,
         pinned: bool,
         dispatched: &mut bool,
-        origins: &[String],
+        pool: &Pool,
+        start: Instant,
     ) -> Result<()> {
         let mut slot = self.slot.lock().await;
         let mut worker = slot.take();
@@ -284,8 +326,10 @@ impl Worker {
             proc
         } else {
             let t = Instant::now();
-            let proc = self.launch().await?;
+            let deadline = start + Duration::from_millis(r.execution.timeout_ms);
+            let launched = self.launch(&pool.discovery, p, deadline).await;
             p.metrics.startup_ms = ms(t);
+            let proc = launched?;
             p.events.push("browser_started".into());
             proc
         };
@@ -296,7 +340,7 @@ impl Worker {
         proc.write = r.goal.writes();
         proc.visual = r.goal == Goal::Screenshot;
         proc.document_status = 0;
-        proc.origins = origins.to_vec();
+        proc.origins.clone_from(&pool.allowed);
         proc.redirects = 0;
         proc.max_redirects = r.execution.max_redirects;
         #[cfg(windows)]
@@ -564,7 +608,12 @@ impl Process {
         }
         p.metrics.network_ms += ms(t);
         let t = Instant::now();
-        let args = json!({"goal":r.goal,"selector":r.selector,"value":r.value,"wait":p.kind==Kind::ClientRenderedShell||matches!(r.goal,Goal::ExtractMainContent|Goal::ExtractText)});
+        let wait = p.kind == Kind::ClientRenderedShell
+            || matches!(
+                r.goal,
+                Goal::ExtractMainContent | Goal::ExtractText | Goal::Navigate | Goal::Snapshot
+            );
+        let args = json!({"goal":r.goal,"selector":r.selector,"value":r.value,"wait":wait});
         let expression = format!("({})({args})", include_str!("page.js"));
         *dispatched = r.goal.writes();
         let res = self

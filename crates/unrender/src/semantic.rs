@@ -11,6 +11,15 @@ fn select<'a>(doc: &'a Html, css: &str) -> Vec<ElementRef<'a>> {
 fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+// Keep in sync with the live DOM readiness check in page.js.
+fn placeholder(s: &str) -> bool {
+    matches!(
+        s.trim_end_matches(['.', '…', ' '])
+            .to_ascii_lowercase()
+            .as_str(),
+        "" | "loading" | "please wait" | "loading application"
+    )
+}
 fn ignored(e: ElementRef) -> bool {
     matches!(
         e.value().name(),
@@ -252,16 +261,16 @@ fn html(r: &Request, src: &str, p: &mut Page) -> Result<Value> {
         "script:not([type='application/json']):not([type='application/ld+json'])",
     )
     .is_empty();
-    let root = !select(&doc, "#app,#root,#__next,[data-reactroot],app-root").is_empty();
-    let loading = matches!(
-        all.trim_end_matches(['.', '…', ' '])
-            .to_lowercase()
-            .as_str(),
-        "" | "loading" | "please wait" | "loading application"
-    );
+    let main = select(&doc, "main,article,[role=main]").first().copied();
+    let root = select(&doc, "#app,#root,#__next,[data-reactroot],app-root")
+        .first()
+        .copied();
+    // Navigation and footer text can surround an app that has not rendered yet.
+    let loading = placeholder(&all)
+        || (root.is_some() && all.len() < 32 && all.to_ascii_lowercase().starts_with("loading"))
+        || (scripts && main.or(root).is_some_and(|e| placeholder(&text(e))));
     let embedded=!select(&doc,"script[type='application/json'],script[type='application/ld+json'],#__NEXT_DATA__,[itemprop],meta[property],[data-price],[data-name]").is_empty();
-    let shell = scripts
-        && (loading || (root && all.len() < 32 && all.to_lowercase().starts_with("loading")));
+    let shell = scripts && loading;
     p.kind = if shell {
         Kind::ClientRenderedShell
     } else if scripts && embedded {
@@ -271,7 +280,11 @@ fn html(r: &Request, src: &str, p: &mut Page) -> Result<Value> {
     } else {
         Kind::StaticHtml
     };
-    p.evidence.push(format!("text_bytes={} scripts={scripts} app_root={root} placeholder={loading} structured={embedded}",all.len()));
+    p.evidence.push(format!(
+        "text_bytes={} scripts={scripts} app_root={} placeholder={loading} structured={embedded}",
+        all.len(),
+        root.is_some()
+    ));
     let mut snap = Snapshot {
         title: title.clone(),
         url: p.final_url.clone(),
@@ -280,7 +293,6 @@ fn html(r: &Request, src: &str, p: &mut Page) -> Result<Value> {
     let mut ids = HashSet::new();
     let mut markdown = vec![];
     let mut seen = HashSet::new();
-    let main = select(&doc, "main,article,[role=main]").first().copied();
     let tags = "h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,a[href],img,table,form,input,button,select,textarea,label,nav,[role]";
     let mut semantic_bytes = 0usize;
     for (i, e) in select(&doc, tags).into_iter().enumerate() {
@@ -421,7 +433,7 @@ fn html(r: &Request, src: &str, p: &mut Page) -> Result<Value> {
             json!(
                 doc.select(&css)
                     .map(text)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && !(scripts && placeholder(s)))
                     .collect::<Vec<_>>()
             )
         }

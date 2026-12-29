@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 import json
+from os import PathLike
 from typing import Any
 from ._unrender import Native
 
@@ -38,9 +39,9 @@ def _goal(value: str) -> str:
 
 class Browser:
     def __init__(self, mode: str = "adaptive", fallback: str | None = "chromium",
-                 headless: bool = True):
+                 headless: bool = True, executable: str | PathLike[str] | None = None):
         self.mode = mode
-        self._native = Native(headless, fallback == "chromium")
+        self._native = Native(headless, fallback == "chromium", executable)
 
     def open(self, url: str, goal: str = "main_content", session: str | None = None,
              **options: Any) -> Page:

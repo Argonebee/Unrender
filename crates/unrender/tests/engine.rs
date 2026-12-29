@@ -99,6 +99,52 @@ async fn robots_and_queue_budgets() {
 }
 
 #[tokio::test]
+async fn browser_policy_cannot_be_overridden_by_a_dynamic_page() {
+    let url = format!("{}/dynamic", fixtures().await);
+    let disabled = Browser::builder().browser_fallback(false).build().unwrap();
+    assert!(!disabled.browser_available());
+    let p = disabled.open(&url).await.unwrap();
+    assert_eq!(p.status, Status::Partial);
+    assert!(p.warnings.iter().any(|s| s.contains("unrender doctor")));
+    let forced = Request::new(&url, Goal::Screenshot);
+    assert_eq!(
+        disabled.execute(forced).await.unwrap().status,
+        Status::Unsupported
+    );
+    let b = engine();
+    for settings in [
+        Execution {
+            browser_allowed: false,
+            ..Execution::default()
+        },
+        Execution {
+            javascript_allowed: false,
+            ..Execution::default()
+        },
+        Execution {
+            respect_robots: true,
+            ..Execution::default()
+        },
+        Execution {
+            mode: Mode::HttpOnly,
+            ..Execution::default()
+        },
+    ] {
+        let mut r = Request::new(&url, Goal::ExtractMainContent);
+        r.execution = settings;
+        let p = b.execute(r.clone()).await.unwrap();
+        assert_eq!(p.status, Status::Partial, "{p:?}");
+        assert_eq!(p.metrics.browser_fallbacks, 0);
+        r.goal = Goal::Screenshot;
+        let p = b.execute(r).await.unwrap();
+        assert_eq!(p.status, Status::Unsupported);
+        assert_eq!(p.metrics.requests, 0);
+    }
+    b.close().await.unwrap();
+    disabled.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn capability_policy_and_learning() {
     let root = fixtures().await;
     let b = engine();

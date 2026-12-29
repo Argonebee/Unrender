@@ -13,11 +13,27 @@ async (request) => {
     return null;
   }
   const bodyText = () => document.body?.innerText.trim() || '';
+  const pending = text => /^(?:loading|please wait|loading application)?[.… ]*$/i.test(
+    (text || '').trim().replace(/\s+/g, ' ')
+  );
+  const scripted = !!document.querySelector("script:not([type='application/json']):not([type='application/ld+json'])");
   const ready = () => {
     if (goal === 'wait_for_text') return bodyText().includes(value);
+    if (goal === 'extract_by_selector') {
+      const el = locate();
+      if (!el || !scripted) return !!el;
+      const matches = el.getRootNode().querySelectorAll(selector);
+      return Array.from(matches).some(hit => !pending(hit.textContent));
+    }
     if (selector && goal !== 'screenshot') return !!locate();
     if (goal === 'extract_title') return !!document.title || document.contentType.includes('json');
-    if (wait) return !/^(?:loading|please wait)?[.… ]*$/i.test(bodyText());
+    if (wait && scripted) {
+      const root = document.querySelector('#app,#root,#__next,[data-reactroot],app-root');
+      const main = document.querySelector('main,article,[role=main]') || root;
+      const all = bodyText();
+      if (root && all.length < 32 && /^loading/i.test(all)) return false;
+      return !pending(main ? main.innerText : all);
+    }
     return true;
   };
   if (!ready()) await new Promise((resolve, reject) => {

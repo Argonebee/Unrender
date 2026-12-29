@@ -29,7 +29,7 @@ jobs:
       - run: npm run check --prefix bindings/node
       - run: python -m pip install maturin
       - run: python -m pip install ./bindings/python
-      - run: python tests/integrations.py
+      - run: python tests/integrations.py ${{ runner.os == 'Windows' && '--browser' || '' }}
       - if: runner.os == 'Windows'
         run: cargo test -p unrender -- --ignored
       - run: npm ci --prefix dashboard

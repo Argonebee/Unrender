@@ -81,7 +81,8 @@ assert any(f.name == 'LICENSE' for f in metadata.files('unrender'))
     assert (module / "index.d.ts").is_file()
     shim = work / "node_modules/.bin" / ("unrender.cmd" if WINDOWS else "unrender")
     assert run(shim, "version", capture=True).strip() == f"unrender {version}"
-    run(python, "-I", TESTS / "integrations.py", "--binary", binary, "--node-package", module)
+    run(python, "-I", TESTS / "integrations.py", "--binary", binary, "--node-package", module,
+        *(["--browser"] if browser else []))
     options = [] if browser else ["--http-only"]
     run(sys.executable, TESTS / "dashboard.py", "--binary", server, *options)
     print(f"Local distribution {version} passed" + ("" if browser else " (browser test skipped)"))

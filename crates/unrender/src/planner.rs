@@ -98,6 +98,18 @@ impl Planner {
         estimates
     }
 }
+pub(crate) fn browser_unavailable(r: &Request, available: bool) -> Option<&'static str> {
+    let e = &r.execution;
+    if e.respect_robots {
+        Some("robots.txt checks require HTTP-only execution")
+    } else if e.mode == Mode::HttpOnly || !e.browser_allowed || !e.javascript_allowed {
+        Some("browser or JavaScript disabled by request settings")
+    } else if !available {
+        Some("Chromium disabled or missing; run unrender doctor and check UNRENDER_CHROMIUM")
+    } else {
+        None
+    }
+}
 pub(crate) fn eligible(
     r: &Request,
     pinned: bool,
@@ -114,11 +126,7 @@ pub(crate) fn eligible(
         || e.required
             .iter()
             .any(|c| !matches!(c, Capability::Network | Capability::Dom));
-    let browser = !e.respect_robots
-        && e.mode != Mode::HttpOnly
-        && e.browser_allowed
-        && e.javascript_allowed
-        && installed;
+    let unavailable = browser_unavailable(r, installed);
     let mut list = vec![];
     if !needs {
         if fresh {
@@ -128,14 +136,14 @@ pub(crate) fn eligible(
             list.push(Strategy::Http)
         }
     }
-    if browser && e.max_requests > 0 {
+    if unavailable.is_none() && e.max_requests > 0 {
         list.push(Strategy::Chromium)
     }
     if list.is_empty() {
         return Err(if e.max_requests == 0 {
             Error::Budget("request count")
         } else {
-            Error::Unsupported("browser required; check permissions and run unrender doctor".into())
+            Error::Unsupported(unavailable.unwrap_or("browser required").into())
         });
     }
     Ok(list)

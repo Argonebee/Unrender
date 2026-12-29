@@ -14,9 +14,15 @@ fn failure(e: impl ToString) -> PyErr {
 #[pymethods]
 impl Native {
     #[new]
-    fn new(headless: bool, fallback: bool) -> PyResult<Self> {
+    #[pyo3(signature = (headless, fallback, executable=None))]
+    fn new(
+        headless: bool,
+        fallback: bool,
+        executable: Option<std::path::PathBuf>,
+    ) -> PyResult<Self> {
         let mut builder = Browser::builder().browser_fallback(fallback);
         builder.headless = headless;
+        builder.executable = executable;
         Ok(Self {
             browser: builder.build().map_err(failure)?,
             runtime: tokio::runtime::Runtime::new()?,

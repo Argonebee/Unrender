@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use unrender::{browser_path, data_dir};
+use unrender::{data_dir, discover_chromium, is_browser_executable};
 
 fn locate(dir: &Path, depth: u8) -> Option<PathBuf> {
     if depth > 6 {
@@ -29,13 +29,13 @@ fn locate(dir: &Path, depth: u8) -> Option<PathBuf> {
     }
     None
 }
-pub fn install(update: bool, offline: Option<PathBuf>) -> Result<()> {
+pub fn install(update: bool, offline: Option<PathBuf>, configured: Option<&Path>) -> Result<()> {
     let root = data_dir()?;
     let dir = root.join("managed-chromium");
     let path = if let Some(path) = offline {
         path.canonicalize()?
     } else {
-        if !update && let Some(path) = browser_path().filter(|p| p.is_file()) {
+        if !update && let Some(path) = discover_chromium(configured).candidates.first() {
             println!("Using {}", path.display());
             return Ok(());
         }
@@ -76,8 +76,8 @@ pub fn install(update: bool, offline: Option<PathBuf>) -> Result<()> {
             .or_else(|| locate(&dir, 0))
             .context("no installed binary found")?
     };
-    if !path.is_file() {
-        bail!("browser executable must be a file")
+    if !is_browser_executable(&path) {
+        bail!("provide an executable browser file")
     }
     fs::create_dir_all(&root)?;
     fs::write(
